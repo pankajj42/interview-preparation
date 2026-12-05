@@ -6,20 +6,21 @@ import StickyNote2Outlined from '@mui/icons-material/StickyNote2Outlined';
 import StickyNote2Rounded from '@mui/icons-material/StickyNote2Rounded';
 import OpenInNewRounded from '@mui/icons-material/OpenInNewRounded';
 import type { LinkT } from '@/lib/types';
-import { toggleDone, toggleStar, useDone, useRemark, useStar } from '@/lib/store';
+import { toggleDone, toggleStar, useDone, useRemark, useStar, useStoreReady } from '@/lib/store';
 
 export const pct = (done: number, total: number) => (total ? Math.round((done / total) * 100) : 0);
 
 /* ---------- progress ---------- */
 export function ProgressRing({ done, total, size = 44, stroke = 5, label = true }: { done: number; total: number; size?: number; stroke?: number; label?: boolean }) {
-  const r = (size - stroke) / 2, c = 2 * Math.PI * r, f = total ? done / total : 0;
+  const ready = useStoreReady();
+  const r = (size - stroke) / 2, c = 2 * Math.PI * r, f = ready && total ? done / total : 0;
   return (
     <span className="relative inline-grid shrink-0 place-items-center" style={{ width: size, height: size }} role="img" aria-label={`${done} of ${total} done`}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--surface-3)" strokeWidth={stroke} />
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--accent)" strokeWidth={stroke} strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - f)} style={{ transition: 'stroke-dashoffset .3s ease' }} />
       </svg>
-      {label && <span className="tnum absolute text-[11px] font-semibold text-ink">{pct(done, total)}%</span>}
+      {label && <span className="tnum absolute text-[11px] font-semibold text-ink">{ready ? `${pct(done, total)}%` : '…'}</span>}
     </span>
   );
 }

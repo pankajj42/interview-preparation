@@ -1,47 +1,115 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { FIELDS, newRec, type Conflict, type Field, type ItemRec, type Persisted, type RemoteRow } from './model';
+import { observe, tick, clock } from './hlc';
+import { claimInto, mergeRemote } from './merge';
+import { legacyScopes, openDb, type Db } from './local-db';
 
-/* Progress lives in memory and is mirrored to Supabase (see cloud.ts). Nothing is written to localStorage.
+/* LOCAL-FIRST store. Every tick, star and remark is applied in memory at once, written to IndexedDB on the device, and (when you are
+   signed in) sent to Supabase in the background by sync.ts. Hooks read from memory; the UI never waits for a network.
    ids: problems "p:<section>:…", topics "t:<section>:…" (see catalog.ts). */
-export interface Persisted { v: 1; done: Record<string, 1>; star: Record<string, 1>; remark: Record<string, string> }
+export type { Persisted, Conflict };
 export interface ResetOptions { done: boolean; star: boolean; remark: boolean }
-/** One changed item; only the fields that changed are present. */
-export interface Change { id: string; done?: boolean; starred?: boolean; remark?: string }
-export interface Sink { write(changes: Change[]): void }
-export type Phase = 'out' | 'loading' | 'ready';
 export interface SyncStatus {
-  phase: Phase;                                   // out = signed out, loading = first fetch, ready = live
-  activity: 'idle' | 'saving' | 'error' | 'offline';
-  pending: number;                                // changes not yet confirmed by the server
+  ready: boolean;                 // device storage loaded
+  persistent: boolean;            // false = memory only (IndexedDB unavailable)
+  sync: 'off' | 'idle' | 'syncing' | 'error' | 'offline';
+  pending: number;                // changed fields not yet confirmed by the server
   lastSyncedAt: number | null;
+  lastPullAt: number | null;
   error: string | null;
+  retryAt: number | null;
+  realtime: 'off' | 'connecting' | 'on';
+  conflicts: Conflict[];          // edits that lost to a newer edit elsewhere (recoverable)
+  log: string[];                  // recent sync events, newest last (shown in Account & sync)
 }
+export interface DirtyEntry { id: string; fields: Partial<Record<Field, { v: boolean | string; ts: number }>> }
+export interface BackupEntry { id: string; done?: boolean; starred?: boolean; remark?: string }
 
 const EMPTY: Persisted = { v: 1, done: {}, star: {}, remark: {} };
 let state: Persisted = EMPTY;
-let status: SyncStatus = { phase: 'out', activity: 'idle', pending: 0, lastSyncedAt: null, error: null };
-let sink: Sink | null = null;
-let blocked: ((why: 'out' | 'loading') => void) | null = null;
+let items = new Map<string, ItemRec>();
+let db: Db | null = null;
+let onDirty: (() => void) | null = null;
+let queue: Promise<unknown> = Promise.resolve();
+let opening = 0;
+let loading = false;                      // a database is being opened: edits made now are folded in afterwards
+let early = new Map<string, ItemRec>();
+let status: SyncStatus = { ready: false, persistent: false, sync: 'off', pending: 0, lastSyncedAt: null, lastPullAt: null, error: null, retryAt: null, realtime: 'off', conflicts: [], log: [] };
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 const subscribe = (cb: () => void) => { subs.add(cb); return () => { subs.delete(cb); }; };
 const snap = <T,>(fn: (s: Persisted) => T) => () => fn(state);
 
-/* ---------- called by the cloud layer ---------- */
-export function connectCloud(s: Sink) { sink = s; state = EMPTY; status = { ...status, phase: 'loading', error: null }; emit(); }
-export function loadCloudState(next: Persisted) { state = next; status = { ...status, phase: 'ready' }; emit(); }
-export function disconnectCloud() { sink = null; state = EMPTY; status = { phase: 'out', activity: 'idle', pending: 0, lastSyncedAt: null, error: null }; emit(); }
-export function setSyncStatus(p: Partial<SyncStatus>) { status = { ...status, ...p }; emit(); }
-export const setBlockedHandler = (fn: ((why: 'out' | 'loading') => void) | null) => { blocked = fn; };
-/** Apply rows that arrived from the server. `skip` lets the sync layer protect unsent local edits. */
-export function applyRemote(rows: { id: string; done?: boolean; starred?: boolean; remark?: string }[], skip: (id: string, field: 'done' | 'starred' | 'remark') => boolean) {
-  const done = { ...state.done }, star = { ...state.star }, remark = { ...state.remark };
-  let touched = false;
-  for (const r of rows) {
-    if (r.done !== undefined && !skip(r.id, 'done')) { if (r.done) done[r.id] = 1; else delete done[r.id]; touched = true; }
-    if (r.starred !== undefined && !skip(r.id, 'starred')) { if (r.starred) star[r.id] = 1; else delete star[r.id]; touched = true; }
-    if (r.remark !== undefined && !skip(r.id, 'remark')) { if (r.remark.trim()) remark[r.id] = r.remark; else delete remark[r.id]; touched = true; }
+/* Write-ahead journal: IndexedDB writes are asynchronous, and a reload or closed tab a few milliseconds after a click can abort one that is
+   still in flight. So every change is also written synchronously to a tiny journal (localStorage), replayed at the next start and removed
+   as soon as IndexedDB confirms. It is normally empty. */
+const JKEY = 'preppath:journal';
+const readJournal = (): Record<string, ItemRec> => { try { return JSON.parse(localStorage.getItem(JKEY) ?? '{}'); } catch { return {}; } };
+const writeJournal = (j: Record<string, ItemRec>) => { try { if (Object.keys(j).length) localStorage.setItem(JKEY, JSON.stringify(j)); else localStorage.removeItem(JKEY); } catch { /* storage full or unavailable: IndexedDB alone still works */ } };
+const sameTs = (a: ItemRec, b: ItemRec) => a.ts.done === b.ts.done && a.ts.starred === b.ts.starred && a.ts.remark === b.ts.remark;
+
+const countDirty = () => { let n = 0; for (const r of items.values()) n += Object.keys(r.dirty).length; return n; };
+function persist(recs: ItemRec[]) {
+  const j = readJournal();
+  for (const r of recs) j[r.id] = r;
+  writeJournal(j);                                           // synchronous: survives an immediate reload
+  const d = db; if (!d) return;
+  queue = queue.then(async () => {
+    await d.putMany(recs); await d.setMeta('clock', clock());
+    const left = readJournal();
+    for (const r of recs) if (left[r.id] && sameTs(left[r.id], r)) delete left[r.id];
+    writeJournal(left);
+  }).catch((e) => { status = { ...status, error: `Could not save on this device: ${e?.message ?? e}` }; emit(); });
+}
+function rebuild() {
+  const done: Record<string, 1> = {}, star: Record<string, 1> = {}, remark: Record<string, string> = {};
+  for (const r of items.values()) { if (r.done) done[r.id] = 1; if (r.starred) star[r.id] = 1; if (r.remark.trim()) remark[r.id] = r.remark; }
+  state = { v: 1, done, star, remark };
+}
+
+/* ---------- lifecycle ---------- */
+/* ONE local dataset per browser. Signing in, signing out and switching accounts never replace or delete it: signing in merges the
+   account's data into it (and sends what the account lacks), signing out simply stops syncing. */
+let initPromise: Promise<void> | null = null;
+export const initStore = (): Promise<void> => (initPromise ??= load());
+
+async function load() {
+  loading = true;
+  const next = await openDb('local');
+  db = next;
+  items = new Map((await next.all()).map((r) => [r.id, r]));
+  const pending: ItemRec[] = [...early.values()];            // a very quick first click, made while this was still opening
+  for (const r of pending) items.set(r.id, claimInto(items.get(r.id), r));
+  for (const r of Object.values(readJournal())) { items.set(r.id, claimInto(items.get(r.id), r)); pending.push(r); }   // changes a previous page did not finish saving
+  // data kept by earlier versions (separate signed-out and per-account databases and journals): folded in once, originals left untouched
+  let legacyDone = true;
+  if (!(await next.getMeta('legacyMerged'))) {
+    legacyDone = false;
+    for (const scope of await legacyScopes()) {
+      try { const d = await openDb(scope); for (const r of await d.all()) { items.set(r.id, claimInto(items.get(r.id), r)); pending.push(r); } d.close(); } catch { /* unreadable: skip */ }
+    }
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('preppath:journal:')) for (const r of Object.values(JSON.parse(localStorage.getItem(k) ?? '{}') as Record<string, ItemRec>)) { items.set(r.id, claimInto(items.get(r.id), r)); pending.push(r); } } } catch { /* ignore */ }
   }
-  if (touched) { state = { v: 1, done, star, remark }; emit(); }
+  early = new Map(); loading = false;
+  const ids = [...new Set(pending.map((r) => r.id))];
+  if (ids.length) persist(ids.map((id) => items.get(id)!));
+  if (!legacyDone) queue = queue.then(() => next.setMeta('legacyMerged', true)).catch(() => {});
+  rebuild();
+  const c = await next.getMeta<number>('clock'); if (c) observe(c);
+  const conflicts = (await next.getMeta<Conflict[]>('conflicts')) ?? [];
+  status = { ...status, ready: true, persistent: next.persistent, conflicts, pending: countDirty() };
+  emit();
+}
+export const getMeta = <T,>(k: string) => db?.getMeta<T>(k) ?? Promise.resolve(undefined);
+export const setMeta = (k: string, v: unknown) => db?.setMeta(k, v) ?? Promise.resolve();
+export const getStatus = () => status;
+/** Resolves when everything written so far has reached IndexedDB. */
+export const whenSaved = () => queue.then(() => undefined);
+export function setSyncHooks(h: { onDirty: (() => void) | null }) { onDirty = h.onDirty; }
+export function setStatus(p: Partial<SyncStatus>) { status = { ...status, ...p }; emit(); }
+export function logEvent(msg: string) {
+  const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  status = { ...status, log: [...status.log, `${t}  ${msg}`].slice(-40) }; emit();
 }
 
 /* ---------- hooks ---------- */
@@ -52,7 +120,7 @@ export const useStarMap = () => useSyncExternalStore(subscribe, snap((s) => s.st
 export const useDoneMap = () => useSyncExternalStore(subscribe, snap((s) => s.done), () => EMPTY.done);
 export const useAll = () => useSyncExternalStore(subscribe, snap((s) => s), () => EMPTY);
 export const useSyncStatus = () => useSyncExternalStore(subscribe, () => status, () => status);
-
+export const useStoreReady = () => useSyncExternalStore(subscribe, () => status.ready, () => false);
 export function useCount(ids: readonly string[], kind: 'done' | 'star'): number {
   const get = useCallback(() => { const m = state[kind]; let n = 0; for (const id of ids) if (m[id] === 1) n++; return n; }, [ids, kind]);
   return useSyncExternalStore(subscribe, get, () => 0);
@@ -62,86 +130,117 @@ export function useCountPrefix(prefix: string, kind: 'done' | 'star'): number {
   return useSyncExternalStore(subscribe, get, () => 0);
 }
 
-/* ---------- actions (every one goes through the sink, so the cloud sees every change) ---------- */
-function writable(): boolean {
-  if (status.phase === 'ready' && sink) return true;
-  blocked?.(status.phase === 'loading' ? 'loading' : 'out');
-  return false;
+/* ---------- local edits ---------- */
+type Setter = (id: string, f: Field, v: boolean | string) => void;
+type Maps = { done?: Persisted['done']; star?: Persisted['star']; remark?: Persisted['remark'] };
+function mapUpdate(maps: Maps, id: string, f: Field, v: boolean | string) {
+  if (f === 'done') { const m = (maps.done ??= { ...state.done }); if (v) m[id] = 1; else delete m[id]; }
+  else if (f === 'starred') { const m = (maps.star ??= { ...state.star }); if (v) m[id] = 1; else delete m[id]; }
+  else { const m = (maps.remark ??= { ...state.remark }); if (typeof v === 'string' && v.trim()) m[id] = v; else delete m[id]; }
 }
-function commit(next: Persisted, changes: Change[]) {
-  if (!changes.length) return;
-  state = next; emit(); sink?.write(changes);
+function commit(touched: Map<string, ItemRec>, maps: Maps, dirtyChanged: boolean) {
+  for (const [id, rec] of touched) { items.set(id, rec); if (loading) early.set(id, rec); }
+  state = { v: 1, done: maps.done ?? state.done, star: maps.star ?? state.star, remark: maps.remark ?? state.remark };
+  persist([...touched.values()]);
+  status = { ...status, pending: countDirty() };
+  emit();
+  if (dirtyChanged) { onDirty?.(); if (typeof navigator !== 'undefined') void navigator.storage?.persist?.(); }
 }
-export function toggleDone(id: string) {
-  if (!writable()) return;
-  const done = { ...state.done }, on = !done[id];
-  if (on) done[id] = 1; else delete done[id];
-  commit({ ...state, done }, [{ id, done: on }]);
+export function transact(fn: (set: Setter) => void) {
+  const maps: Maps = {}, touched = new Map<string, ItemRec>();
+  const ts = tick();
+  fn((id, f, v) => {
+    const cur = touched.get(id) ?? items.get(id) ?? newRec(id);
+    if (cur[f] === v) return;
+    const rec = touched.get(id) ?? { ...cur, ts: { ...cur.ts }, dirty: { ...cur.dirty } };
+    (rec[f] as boolean | string) = v; rec.ts[f] = ts; rec.dirty[f] = 1;
+    touched.set(id, rec); mapUpdate(maps, id, f, v);
+  });
+  if (touched.size) commit(touched, maps, true);
 }
-export function toggleStar(id: string) {
-  if (!writable()) return;
-  const star = { ...state.star }, on = !star[id];
-  if (on) star[id] = 1; else delete star[id];
-  commit({ ...state, star }, [{ id, starred: on }]);
-}
-export function setDone(ids: readonly string[], value: boolean) {
-  if (!writable()) return;
-  const done = { ...state.done }, changes: Change[] = [];
-  for (const id of new Set(ids)) {
-    if (value && !done[id]) { done[id] = 1; changes.push({ id, done: true }); }
-    else if (!value && done[id]) { delete done[id]; changes.push({ id, done: false }); }
-  }
-  commit({ ...state, done }, changes);
-}
-export function setRemark(id: string, text: string) {
-  if (!writable()) return;
-  const remark = { ...state.remark };
-  if (text.trim() === '') delete remark[id]; else remark[id] = text;
-  commit({ ...state, remark }, [{ id, remark: text.trim() === '' ? '' : text }]);
-}
+export const toggleDone = (id: string) => transact((set) => set(id, 'done', !items.get(id)?.done));
+export const toggleStar = (id: string) => transact((set) => set(id, 'starred', !items.get(id)?.starred));
+export function setDone(ids: readonly string[], value: boolean) { transact((set) => { for (const id of new Set(ids)) set(id, 'done', value); }); }
+export function setRemark(id: string, text: string) { transact((set) => set(id, 'remark', text.trim() === '' ? '' : text)); }
 export function resetWhere(match: (id: string) => boolean, o: ResetOptions) {
-  if (!writable()) return;
-  const by = new Map<string, Change>();
-  const put = (id: string, patch: Partial<Change>) => by.set(id, { ...(by.get(id) ?? { id }), ...patch });
-  const done = { ...state.done }, star = { ...state.star }, remark = { ...state.remark };
-  if (o.done) for (const id of Object.keys(done)) if (match(id)) { delete done[id]; put(id, { done: false }); }
-  if (o.star) for (const id of Object.keys(star)) if (match(id)) { delete star[id]; put(id, { starred: false }); }
-  if (o.remark) for (const id of Object.keys(remark)) if (match(id)) { delete remark[id]; put(id, { remark: '' }); }
-  commit({ v: 1, done, star, remark }, [...by.values()]);
+  transact((set) => { for (const [id, r] of items) if (match(id)) { if (o.done && r.done) set(id, 'done', false); if (o.star && r.starred) set(id, 'starred', false); if (o.remark && r.remark) set(id, 'remark', ''); } });
 }
 export const resetIds = (ids: readonly string[], o: ResetOptions) => { const s = new Set(ids); resetWhere((id) => s.has(id), o); };
 export const resetPrefixes = (prefixes: readonly string[], o: ResetOptions) => resetWhere((id) => prefixes.some((p) => id.startsWith(p)), o);
 
-/* ---------- backup ---------- */
-export function parseState(raw: unknown): Persisted {
-  const o = (raw ?? {}) as Partial<Persisted>;
-  const rec = (x: unknown) => (x && typeof x === 'object' ? (x as Record<string, never>) : {});
-  return { v: 1, done: rec(o.done), star: rec(o.star), remark: rec(o.remark) } as Persisted;
+/** Everything that currently has a value (used for backups and undo snapshots). */
+export function snapshotItems(): BackupEntry[] {
+  const out: BackupEntry[] = [];
+  for (const r of items.values()) if (r.done || r.starred || r.remark.trim()) out.push({ id: r.id, ...(r.done ? { done: true } : {}), ...(r.starred ? { starred: true } : {}), ...(r.remark.trim() ? { remark: r.remark } : {}) });
+  return out;
 }
-export function exportData(): string {
-  return JSON.stringify({ app: 'interview-preparation', version: 1, exportedAt: new Date().toISOString(), data: state }, null, 2);
+/** Apply a validated backup. merge only adds; replace makes the device match the backup exactly. */
+export function bulkApply(entries: BackupEntry[], mode: 'merge' | 'replace') {
+  transact((set) => {
+    if (mode === 'replace') {
+      const keep = new Set(entries.map((e) => e.id));
+      for (const [id, r] of items) if (!keep.has(id)) { if (r.done) set(id, 'done', false); if (r.starred) set(id, 'starred', false); if (r.remark) set(id, 'remark', ''); }
+      for (const e of entries) { set(e.id, 'done', !!e.done); set(e.id, 'starred', !!e.starred); set(e.id, 'remark', e.remark ?? ''); }
+    } else {
+      for (const e of entries) { if (e.done) set(e.id, 'done', true); if (e.starred) set(e.id, 'starred', true); if (e.remark) set(e.id, 'remark', e.remark); }
+    }
+  });
 }
-/** Import a backup (or the old local-storage data) into the signed-in account. */
-export function importState(inc: Persisted, mode: 'merge' | 'replace'): { ok: boolean; message: string } {
-  if (!writable()) return { ok: false, message: status.phase === 'loading' ? 'Still loading your account, try again in a moment.' : 'Sign in first, then import.' };
-  const by = new Map<string, Change>();
-  const put = (id: string, patch: Partial<Change>) => by.set(id, { ...(by.get(id) ?? { id }), ...patch });
-  const next: Persisted = mode === 'replace' ? { v: 1, done: {}, star: {}, remark: {} } : { v: 1, done: { ...state.done }, star: { ...state.star }, remark: { ...state.remark } };
-  if (mode === 'replace') {
-    for (const id of Object.keys(state.done)) if (!inc.done[id]) put(id, { done: false });
-    for (const id of Object.keys(state.star)) if (!inc.star[id]) put(id, { starred: false });
-    for (const id of Object.keys(state.remark)) if (!(inc.remark[id] ?? '').trim()) put(id, { remark: '' });
+
+/* ---------- sync support (used by sync.ts) ---------- */
+export function takeDirty(): DirtyEntry[] {
+  const out: DirtyEntry[] = [];
+  for (const r of items.values()) {
+    const fields: DirtyEntry['fields'] = {};
+    for (const f of FIELDS) if (r.dirty[f]) fields[f] = { v: r[f], ts: r.ts[f] };
+    if (Object.keys(fields).length) out.push({ id: r.id, fields });
   }
-  for (const id of Object.keys(inc.done)) { next.done[id] = 1; put(id, { done: true }); }
-  for (const id of Object.keys(inc.star)) { next.star[id] = 1; put(id, { starred: true }); }
-  for (const id of Object.keys(inc.remark)) { if ((inc.remark[id] ?? '').trim()) { next.remark[id] = inc.remark[id]; put(id, { remark: inc.remark[id] }); } }
-  commit(next, [...by.values()]);
-  return { ok: true, message: `Imported ${Object.keys(inc.done).length} done, ${Object.keys(inc.star).length} starred and ${Object.keys(inc.remark).length} remarks (${mode}). Syncing to your account…` };
+  return out;
 }
-export function importData(text: string, mode: 'merge' | 'replace'): { ok: boolean; message: string } {
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed?.app !== 'interview-preparation' || !parsed.data) return { ok: false, message: 'This file is not an Interview preparation backup.' };
-    return importState(parseState(parsed.data), mode);
-  } catch { return { ok: false, message: 'Could not read that file.' }; }
+/** The server confirmed these values. A field stays dirty if it was edited again while the request was in flight. */
+export function ackSent(sent: DirtyEntry[]) {
+  const touched = new Map<string, ItemRec>();
+  for (const s of sent) {
+    const cur = items.get(s.id); if (!cur) continue;
+    const rec = touched.get(s.id) ?? { ...cur, ts: { ...cur.ts }, dirty: { ...cur.dirty } };
+    for (const f of FIELDS) if (s.fields[f] && rec.ts[f] === s.fields[f]!.ts) delete rec.dirty[f];
+    touched.set(s.id, rec);
+  }
+  if (touched.size) commit(touched, {}, false);
 }
+export function applyRemoteRows(rows: RemoteRow[]): { changed: number; conflicts: number; healed: number } {
+  const maps: Maps = {}, touched = new Map<string, ItemRec>(), found: Conflict[] = [];
+  let changed = 0, healed = 0;
+  for (const row of rows) {
+    const m = mergeRemote(touched.get(row.item_id) ?? items.get(row.item_id), row);
+    touched.set(row.item_id, m.rec);
+    if (m.changed) { changed++; mapUpdate(maps, row.item_id, 'done', m.rec.done); mapUpdate(maps, row.item_id, 'starred', m.rec.starred); mapUpdate(maps, row.item_id, 'remark', m.rec.remark); }
+    if (m.healed) healed++;
+    found.push(...m.conflicts);
+  }
+  if (found.length) { status = { ...status, conflicts: [...found, ...status.conflicts].slice(0, 50) }; void setMeta('conflicts', status.conflicts); }
+  if (touched.size) commit(touched, maps, healed > 0);
+  return { changed, conflicts: found.length, healed };
+}
+/** Queue every field that has ever been set for sending. Used when this browser first syncs with an account (or a different one):
+ *  the server keeps whichever side has the newer timestamp, so nothing newer there is overwritten. */
+export function markAllDirty(): number {
+  const touched = new Map<string, ItemRec>();
+  for (const r of items.values()) {
+    const rec: ItemRec = { ...r, ts: { ...r.ts }, dirty: { ...r.dirty } };
+    let any = false;
+    for (const f of FIELDS) if (rec.ts[f] > 0) { rec.dirty[f] = 1; any = true; }
+    if (any) touched.set(r.id, rec);
+  }
+  if (touched.size) commit(touched, {}, true);
+  return touched.size;
+}
+export const hasData = () => { for (const r of items.values()) if (r.done || r.starred || r.remark.trim()) return true; return false; };
+export function dismissConflict(index: number) { status = { ...status, conflicts: status.conflicts.filter((_, i) => i !== index) }; void setMeta('conflicts', status.conflicts); emit(); }
+export function restoreConflict(index: number) {
+  const c = status.conflicts[index]; if (!c) return;
+  if (c.field === 'remark') setRemark(c.id, String(c.lost)); else if (c.field === 'done') setDone([c.id], !!c.lost); else transact((set) => set(c.id, 'starred', !!c.lost));
+  dismissConflict(index);
+}
+export const getRec = (id: string) => items.get(id);
+export const allRecs = () => [...items.values()];

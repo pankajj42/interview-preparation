@@ -4,6 +4,8 @@ import Button from '@mui/material/Button';
 import RestartAltRounded from '@mui/icons-material/RestartAltRounded';
 import type { PlaylistT, ProblemT } from '@/lib/types';
 import { useCount, useDoneMap, useStarMap } from '@/lib/store';
+import { useUrlState } from '@/lib/url-state';
+import { scrollToId } from '@/lib/scroll';
 import { ProgressRing } from './controls';
 import { PageHeader, SearchBox, StatusFilter, type Filter } from './Page';
 import ProblemListTopic from './ProblemListTopic';
@@ -13,8 +15,8 @@ const leavesOf = (p: ProblemT) => (p.variants?.length ? p.variants : [p]);
 const uniq = <T,>(a: T[]) => [...new Set(a)];
 
 export default function PlaylistView({ playlist }: { playlist: PlaylistT }) {
-  const [q, setQ] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
+  const [q, setQ] = useUrlState<string>('q', '', { debounceMs: 300 });
+  const [filter, setFilter] = useUrlState<Filter>('filter', 'all');
   const [open, setOpen] = useState<Record<string, boolean>>(() => (playlist.topics.length === 1 ? { [playlist.topics[0].tid]: true } : {}));
   const [reset, setReset] = useState(false);
   const doneMap = useDoneMap();
@@ -50,12 +52,17 @@ export default function PlaylistView({ playlist }: { playlist: PlaylistT }) {
 
   // deep links (#problem-id or #topic-id) open the right topic and scroll to it
   useEffect(() => {
-    const h = decodeURIComponent(window.location.hash.slice(1));
-    if (!h) return;
-    const t = playlist.topics.find((x) => x.id === h || x.problems.some((p) => p.id === h || p.variants?.some((v) => v.id === h)));
-    if (!t) return;
-    setOpen((o) => ({ ...o, [t.tid]: true }));
-    setTimeout(() => document.getElementById(h)?.scrollIntoView({ block: 'center' }), 120);
+    const apply = () => {
+      const h = decodeURIComponent(window.location.hash.slice(1));
+      if (!h) return;
+      const t = playlist.topics.find((x) => x.id === h || x.problems.some((p) => p.id === h || p.variants?.some((v) => v.id === h)));
+      if (!t) return;
+      setOpen((o) => ({ ...o, [t.tid]: true }));
+      scrollToId(h);
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    return () => window.removeEventListener('hashchange', apply);
   }, [playlist]);
 
   const nothing = shown.every((s) => s.length === 0);

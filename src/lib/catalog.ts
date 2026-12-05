@@ -6,7 +6,7 @@ import sdData from '../../data/sd.json';
 import ctciData from '../../data/ctci.json';
 import fixesData from '../../data/striver-fixes.json';
 import { deriveTitle } from './title';
-import type { CatalogItem, CtciTab, DpGroup, DpPattern, NavSection, PlaylistT, ProblemT, SdPart } from './types';
+import type { CatalogItem, SearchItem, CtciTab, DpGroup, DpPattern, NavSection, PlaylistT, ProblemT, SdPart } from './types';
 
 /* ---------- raw data ---------- */
 export const playlists = (striverData as unknown as { playlists: PlaylistT[] }).playlists;
@@ -92,4 +92,17 @@ export function buildCatalog(): CatalogItem[] {
     for (const r of tab.rows) add({ id: ctciPid(r[2]), kind: 'problem', section: 'ctci', title: deriveTitle(r[2]), where: `Crack the Coding Interview › ${tab.title}`, href: `/ctci/${tab.slug}#${r[2]}` });
   }
   return items;
+}
+
+/* ---------- compact index for global search (also used by Revision and import validation) ---------- */
+export function buildSearchIndex(): SearchItem[] {
+  const dpRows = new Map(dp.groups.flatMap((g) => g.rows.map((r) => [dpPid(r.key), r] as const)));
+  const ctciRows = new Map(ctci.tabs.flatMap((t) => t.rows.map((r) => [ctciPid(r[2]), r] as const)));
+  return buildCatalog().map((it) => {
+    const o: SearchItem = { id: it.id, k: it.kind === 'problem' ? 'p' : 't', s: it.section, t: it.title, w: it.where, h: it.href };
+    const d = dpRows.get(it.id), c = ctciRows.get(it.id);
+    if (d) { o.d = d.diff as SearchItem['d']; if (d.tags) o.g = d.tags; }
+    if (c) { o.d = c[3] as SearchItem['d']; o.g = c[1]; }
+    return o;
+  });
 }

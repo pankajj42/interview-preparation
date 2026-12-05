@@ -19,7 +19,7 @@ export default function RemarkEditor({ id, label, autoFocus = false, minRows = 3
           <button key={t} type="button" onClick={() => setPreview(t === 'Preview')} aria-pressed={preview === (t === 'Preview')}
             className={`focus-ring cursor-pointer rounded-md px-2.5 py-1 font-medium ${preview === (t === 'Preview') ? 'bg-surface-3 text-ink' : 'text-muted hover:text-ink'}`}>{t}</button>
         ))}
-        <span className="ml-auto text-faint">Markdown · saved in this browser · {text.length.toLocaleString('en')} chars</span>
+        <span className="ml-auto text-faint">Markdown · saved automatically · {text.length.toLocaleString('en')} chars</span>
       </div>
       {preview ? (
         <div className="min-h-[72px] rounded-lg bg-surface-2 px-3 py-2">{text.trim() ? <Markdown text={text} /> : <span className="text-muted">Nothing to preview yet.</span>}</div>

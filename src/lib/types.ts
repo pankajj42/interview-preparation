@@ -27,3 +27,6 @@ export interface NavGroup { label?: string; items: NavItem[] }
 export interface NavSection { id: SectionId; title: string; href: string; blurb: string; groups: NavGroup[]; problemPrefix?: string; topicPrefix?: string; problemTotal: number; topicTotal: number }
 
 export interface CatalogItem { id: string; kind: 'problem' | 'topic'; section: SectionId; title: string; where: string; href: string; also?: number }
+
+/** Compact record for the global search index (served as /search-index.json and loaded on first use). */
+export interface SearchItem { id: string; k: 'p' | 't'; s: SectionId; t: string; w: string; h: string; d?: 'E' | 'M' | 'H' | 'X'; g?: string }

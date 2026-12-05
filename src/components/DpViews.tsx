@@ -8,6 +8,8 @@ import OpenInNewRounded from '@mui/icons-material/OpenInNewRounded';
 import type { DpGroup, DpPattern, DpRow } from '@/lib/types';
 import { dpGroupTid, dpPatternTid, dpPid } from '@/lib/catalog-ids';
 import { useCount, useDoneMap, useRemark, useStarMap } from '@/lib/store';
+import { useUrlState } from '@/lib/url-state';
+import { scrollToId } from '@/lib/scroll';
 import { DoneCheck, ProgressRing, RemarkButton, StarButton } from './controls';
 import HtmlFragment from './HtmlFragment';
 import { Chip, PageHeader, SearchBox, StatusFilter, type Filter } from './Page';
@@ -25,7 +27,7 @@ const snippet = (t: string) => t.replace(/[#>*_`~\-\[\]]/g, '').replace(/\s+/g, 
 
 /* ---------------- pattern atlas ---------------- */
 export function DpPatterns({ patterns }: { patterns: DpPattern[] }) {
-  const [q, setQ] = useState('');
+  const [q, setQ] = useUrlState<string>('q', '', { debounceMs: 300 });
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [reset, setReset] = useState(false);
   const tids = useMemo(() => patterns.map((p) => dpPatternTid(p.n)), [patterns]);
@@ -34,10 +36,15 @@ export function DpPatterns({ patterns }: { patterns: DpPattern[] }) {
   const needle = q.trim().toLowerCase();
   const shown = patterns.filter((p) => !needle || `${p.title} ${p.search} ${p.eyebrow}`.toLowerCase().includes(needle));
   useEffect(() => {
-    const m = window.location.hash.match(/^#pattern-(\d+)$/);
-    if (!m) return;
-    setOpen((o) => ({ ...o, [Number(m[1])]: true }));
-    setTimeout(() => document.getElementById(`pattern-${m[1]}`)?.scrollIntoView({ block: 'start' }), 150);
+    const apply = () => {
+      const m = window.location.hash.match(/^#pattern-(\d+)$/);
+      if (!m) return;
+      setOpen((o) => ({ ...o, [Number(m[1])]: true }));
+      setTimeout(() => document.getElementById(`pattern-${m[1]}`)?.scrollIntoView({ block: 'start' }), 150);
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    return () => window.removeEventListener('hashchange', apply);
   }, []);
   return (
     <div data-section="dp">
@@ -101,9 +108,9 @@ const DpRowItem = memo(function DpRowItem({ row, gid, also }: { row: DpRow; gid:
 });
 
 export function DpBank({ groups }: { groups: DpGroup[] }) {
-  const [q, setQ] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
-  const [diff, setDiff] = useState('all');
+  const [q, setQ] = useUrlState<string>('q', '', { debounceMs: 300 });
+  const [filter, setFilter] = useUrlState<Filter>('filter', 'all');
+  const [diff, setDiff] = useUrlState<string>('level', 'all');
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [reset, setReset] = useState(false);
   const doneMap = useDoneMap();
@@ -129,11 +136,16 @@ export function DpBank({ groups }: { groups: DpGroup[] }) {
     return true;
   };
   useEffect(() => {
-    const m = window.location.hash.match(/^#(?:problems-(\d+)|dp-(\d+)-\d+)$/);
-    if (!m) return;
-    const n = Number(m[1] ?? m[2]);
-    setOpen((o) => ({ ...o, [n]: true }));
-    setTimeout(() => document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'center' }), 150);
+    const apply = () => {
+      const m = window.location.hash.match(/^#(?:problems-(\d+)|dp-(\d+)-\d+)$/);
+      if (!m) return;
+      const n = Number(m[1] ?? m[2]);
+      setOpen((o) => ({ ...o, [n]: true }));
+      scrollToId(window.location.hash.slice(1));
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    return () => window.removeEventListener('hashchange', apply);
   }, []);
   return (
     <div data-section="dp">

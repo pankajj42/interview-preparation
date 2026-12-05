@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import Drawer from '@mui/material/Drawer';
@@ -17,10 +18,15 @@ import StarRounded from '@mui/icons-material/StarRounded';
 import HomeRounded from '@mui/icons-material/HomeRounded';
 import StorageRounded from '@mui/icons-material/StorageRounded';
 import FactCheckRounded from '@mui/icons-material/FactCheckRounded';
+import SearchRounded from '@mui/icons-material/SearchRounded';
 import type { NavItem, NavSection, SectionId } from '@/lib/types';
 import { useCount, useCountPrefix } from '@/lib/store';
+import { setPref } from '@/lib/prefs';
+import BrandMark from './BrandMark';
 import { ProgressRing } from './controls';
 import { AccountButton, AuthBanner } from './Auth';
+
+const CommandPalette = dynamic(() => import('./CommandPalette'), { ssr: false }); // loaded the first time search is opened
 
 const norm = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p);
 export function sectionOf(pathname: string): SectionId | 'revision' | undefined {
@@ -106,7 +112,7 @@ function NavTree({ nav, onNavigate }: { nav: NavSection[]; onNavigate?: () => vo
         );
       })}
       <div className="my-2 h-px bg-line" />
-      <Link href="/settings/" onClick={onNavigate} className={`${link} ${pathname === '/settings' ? 'bg-surface-3 font-semibold text-ink' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}><StorageRounded sx={{ fontSize: 19 }} />Data &amp; backup</Link>
+      <Link href="/settings/" onClick={onNavigate} className={`${link} ${pathname === '/settings' ? 'bg-surface-3 font-semibold text-ink' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}><StorageRounded sx={{ fontSize: 19 }} />Account &amp; sync</Link>
       <Link href="/notes/" onClick={onNavigate} className={`${link} ${pathname === '/notes' ? 'bg-surface-3 font-semibold text-ink' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}><FactCheckRounded sx={{ fontSize: 19 }} />Data notes</Link>
     </nav>
   );
@@ -114,11 +120,9 @@ function NavTree({ nav, onNavigate }: { nav: NavSection[]; onNavigate?: () => vo
 
 function Brand() {
   return (
-    <Link href="/" className="focus-ring flex items-center gap-2.5 rounded-lg no-underline">
-      <span className="grid h-8 w-8 place-items-center rounded-[9px] bg-ink text-bg" aria-hidden>
-        <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><rect x="2" y="3" width="14" height="2.6" rx="1.3" fill="currentColor" /><rect x="2" y="7.7" width="9.5" height="2.6" rx="1.3" fill="currentColor" opacity=".75" /><rect x="2" y="12.4" width="12" height="2.6" rx="1.3" fill="currentColor" opacity=".5" /></svg>
-      </span>
-      <span className="hidden whitespace-nowrap font-display text-[15px] font-semibold tracking-tight text-ink min-[430px]:inline sm:text-[17px]">Interview preparation</span>
+    <Link href="/" className="focus-ring flex items-center gap-2.5 rounded-lg no-underline" aria-label="PrepPath home">
+      <BrandMark size={34} className="shrink-0 rounded-[9px] ring-1 ring-line" />
+      <span className="hidden whitespace-nowrap font-display text-[18px] font-semibold tracking-tight text-ink min-[430px]:inline">PrepPath</span>
     </Link>
   );
 }
@@ -128,13 +132,51 @@ export default function Shell({ nav, children }: { nav: NavSection[]; children: 
   const pathname = usePathname();
   const stars = useCountPrefix('', 'star');
   const section = sectionOf(pathname);
+  const [palette, setPalette] = useState(false);
+  const [paletteUsed, setPaletteUsed] = useState(false);
+  const [mac, setMac] = useState(false);
+  useEffect(() => { setMac(/Mac|iPhone|iPad/.test(navigator.platform)); }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPaletteUsed(true); setPalette((o) => !o); }
+      else if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); setPaletteUsed(true); setPalette(true); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  // remember where you were reading, so Home can offer "Continue where you left off" (kept on this device only)
+  useEffect(() => {
+    if (pathname === '/' || /^\/(settings|notes|revision)/.test(pathname)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined, last = '';
+    const find = () => {
+      let best: HTMLElement | null = null;
+      for (const el of document.querySelectorAll<HTMLElement>('.sd-scope h2[id], .sd-scope h3[id], .sd-scope h4[id], main section[id], .anchor-row[id]')) { if (el.getBoundingClientRect().top <= 140) best = el; else break; }
+      const anchor = (best as HTMLElement | null)?.id ?? '';
+      const key = `${pathname}#${anchor}`;
+      if (key === last) return;
+      last = key;
+      setPref('lastPos', { path: pathname, title: document.title.replace(/ · PrepPath$/, ''), anchor, at: Date.now() });
+    };
+    const onScroll = () => { if (timer) clearTimeout(timer); timer = setTimeout(find, 900); };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    const first = setTimeout(find, 2500);
+    return () => { window.removeEventListener('scroll', onScroll); if (timer) clearTimeout(timer); clearTimeout(first); };
+  }, [pathname]);
+  const openSearch = () => { setPaletteUsed(true); setPalette(true); };
+  useEffect(() => { const h = () => { setPaletteUsed(true); setPalette(true); }; window.addEventListener('preppath:search', h); return () => window.removeEventListener('preppath:search', h); }, []);
   useEffect(() => { setMobile(false); }, [pathname]);
   return (
     <div data-section={section} className="min-h-screen">
       <header className="no-print fixed left-0 right-0 top-0 z-30 flex h-14 items-center gap-2 border-b border-line bg-surface/85 px-3 backdrop-blur-md lg:left-[var(--nav-w)] lg:px-6">
         <IconButton className="lg:!hidden" aria-label="Open navigation" onClick={() => setMobile(true)} sx={{ color: 'var(--ink)' }}><MenuRounded /></IconButton>
         <div className="lg:hidden"><Brand /></div>
-        <div className="ml-auto flex items-center gap-3">
+        <button type="button" onClick={openSearch} aria-label="Search" className="focus-ring ml-1 hidden min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface-2 px-3.5 py-1.5 text-left text-[13.5px] text-muted hover:border-accent sm:flex sm:max-w-[360px]">
+          <SearchRounded sx={{ fontSize: 18 }} /><span className="flex-1 truncate">Search everything</span><kbd className="mono rounded border border-line px-1.5 text-[11px]">{mac ? '⌘' : 'Ctrl'} K</kbd>
+        </button>
+        <div className="ml-auto flex items-center gap-2 sm:gap-3">
+          <IconButton className="sm:!hidden" aria-label="Search" onClick={openSearch} sx={{ color: 'var(--ink)' }}><SearchRounded /></IconButton>
           <Link href="/revision/" title="Items marked for revision" className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-[13px] font-medium text-ink no-underline hover:bg-surface-2">
             <StarRounded sx={{ fontSize: 17 }} className="text-star" /><span className="tnum">{stars}</span><span className="hidden sm:inline text-muted">to revise</span>
           </Link>
@@ -153,6 +195,7 @@ export default function Shell({ nav, children }: { nav: NavSection[]; children: 
       <main className="pt-14 lg:pl-[var(--nav-w)]">
         <div className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 lg:py-8"><AuthBanner />{children}</div>
       </main>
+      {paletteUsed && <CommandPalette open={palette} onClose={() => setPalette(false)} />}
     </div>
   );
 }

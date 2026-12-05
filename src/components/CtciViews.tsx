@@ -1,5 +1,5 @@
 'use client';
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import Button from '@mui/material/Button';
 import ToggleButton from '@mui/material/ToggleButton';
@@ -10,6 +10,8 @@ import ctciIndex from '../../data/ctci-index.json';
 import { ctciPid, ctciTid } from '@/lib/catalog-ids';
 import { deriveTitle } from '@/lib/title';
 import { useCount, useDoneMap, useRemark, useStarMap } from '@/lib/store';
+import { useUrlState } from '@/lib/url-state';
+import { scrollToId } from '@/lib/scroll';
 import { AutoDone, DoneCheck, ProgressRing, RemarkButton, StarButton, Strip } from './controls';
 import { Chip, PageHeader, SearchBox, StatusFilter, type Filter } from './Page';
 import RemarkEditor from './RemarkEditor';
@@ -93,15 +95,34 @@ const CtciRow = memo(function CtciRow({ r }: { r: Row }) {
   );
 });
 
-export function CtciTab({ tab, rows, credit, creditUrl }: { tab: { slug: string; title: string; group: string }; rows: [number, string, string, string][]; credit: string; creditUrl: string }) {
-  const [q, setQ] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
-  const [diff, setDiff] = useState('all');
+const FIRST = 100, STEP = 150;
+type Tuple = [number, string, string, string];
+
+/* Only the first rows travel with the page; the rest of the list is a small JSON file fetched when idle (or at once when you search, filter or follow a link),
+   and rows are drawn in steps as you scroll. A 868-row list used to be 3.9 MB of HTML. */
+export function CtciTab({ tab, first, total, credit, creditUrl }: { tab: { slug: string; title: string; group: string }; first: Tuple[]; total: number; credit: string; creditUrl: string }) {
+  const [q, setQ] = useUrlState<string>('q', '', { debounceMs: 300 });
+  const [filter, setFilter] = useUrlState<Filter>('filter', 'all');
+  const [diff, setDiff] = useUrlState<string>('level', 'all');
   const [reset, setReset] = useState(false);
+  const [rows, setRows] = useState<Tuple[]>(first);
+  const [full, setFull] = useState(first.length >= total);
+  const [limit, setLimit] = useState(FIRST);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loading = useRef(false);
+  const sentinel = useRef<HTMLDivElement>(null);
   const doneMap = useDoneMap();
   const starMap = useStarMap();
+  const loadAll = useCallback(() => {
+    if (full || loading.current) return;
+    loading.current = true;
+    fetch(`/ctci-data/${tab.slug}.json`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<Tuple[]>; })
+      .then((all) => { setRows(all); setFull(true); setLoadFailed(false); })
+      .catch(() => { setLoadFailed(true); loading.current = false; });
+  }, [full, tab.slug]);
   const items: Row[] = useMemo(() => rows.map((r) => ({ n: r[0], topics: r[1], slug: r[2], diff: r[3], title: deriveTitle(r[2]) })), [rows]);
-  const ids = useMemo(() => items.map((r) => ctciPid(r.slug)), [items]);
+  // progress is computed from the small bundled index, so it is right even before the rows have loaded
+  const ids = useMemo(() => tabIds(idx.tabs.find((t) => t.slug === tab.slug)!), [tab.slug]);
   const done = useCount(ids, 'done');
   const tid = ctciTid(tab.slug);
   const stars = useCount([...ids, tid], 'star');
@@ -115,7 +136,30 @@ export function CtciTab({ tab, rows, credit, creditUrl }: { tab: { slug: string;
     if (filter === 'starred') return !!starMap[pid];
     return true;
   });
-  useEffect(() => { const h = window.location.hash.slice(1); if (h) setTimeout(() => document.getElementById(h)?.scrollIntoView({ block: 'center' }), 150); }, []);
+  const filtering = !!q.trim() || filter !== 'all' || diff !== 'all';
+  useEffect(() => { if (filtering) loadAll(); }, [filtering, loadAll]);
+  useEffect(() => {                                       // fetch the rest of the list once the browser is idle
+    const hasIdle = typeof window.requestIdleCallback === 'function';
+    const id = hasIdle ? window.requestIdleCallback(loadAll) : window.setTimeout(loadAll, 800);
+    return () => { if (hasIdle) window.cancelIdleCallback(id); else clearTimeout(id); };
+  }, [loadAll]);
+  useEffect(() => { setLimit(FIRST); }, [q, filter, diff]);
+  const shownCount = shown.length;
+  useEffect(() => {                                       // reveal more rows as the end of the list nears the screen
+    const el = sentinel.current; if (!el) return;
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setLimit((l) => (l < shownCount ? l + STEP : l)); if (!full) loadAll(); } }, { rootMargin: '700px 0px' });
+    io.observe(el); return () => io.disconnect();
+  }, [shownCount, limit, full, loadAll]);
+  useEffect(() => {                                       // deep links (#slug), including from search and from rows not drawn yet
+    const go = () => {
+      const h = decodeURIComponent(window.location.hash.slice(1)); if (!h) return;
+      const i = items.findIndex((r) => r.slug === h);
+      if (i < 0) { loadAll(); return; }
+      setLimit((l) => Math.max(l, i + 40));
+      scrollToId(h);
+    };
+    go(); window.addEventListener('hashchange', go); return () => window.removeEventListener('hashchange', go);
+  }, [items, loadAll]);
   const eyebrow = tab.group === 'priority' ? 'By priority' : tab.group === 'difficulty' ? 'By difficulty' : 'By topic';
   return (
     <div data-section="ctci">
@@ -137,11 +181,13 @@ export function CtciTab({ tab, rows, credit, creditUrl }: { tab: { slug: string;
         </div>
       </PageHeader>
       <section className="card overflow-hidden">
-        {shown.map((r) => <CtciRow key={r.slug} r={r} />)}
+        {shown.slice(0, limit).map((r) => <CtciRow key={r.slug} r={r} />)}
+        {(limit < shown.length || (!full && !loadFailed)) && <div ref={sentinel} className="px-5 py-5 text-center text-[13px] text-muted">{loadFailed ? 'Could not load the rest of this list.' : filtering && !full ? 'Searching the full list…' : 'Loading more…'}</div>}
+        {loadFailed && <div className="px-5 pb-4 text-center"><button type="button" onClick={() => { loading.current = false; loadAll(); }} className="focus-ring cursor-pointer rounded-full border border-line-strong px-3 py-1 text-[13px] text-accent">Retry</button></div>}
         {shown.length === 0 && <div className="px-5 py-10 text-center text-muted">No problems match this search or filter.</div>}
         <TopicRemarks id={tid} title={tab.title} />
       </section>
-      <div className="mt-3 text-[12.5px] text-muted">Showing {shown.length.toLocaleString('en')} of {items.length.toLocaleString('en')}. Titles are derived from each link; the original LeetCode URL is shown under every title.</div>
+      <div className="mt-3 text-[12.5px] text-muted">Showing {Math.min(limit, shown.length).toLocaleString('en')} of {(full ? shown.length : total).toLocaleString('en')}{filtering || !full ? '' : ` (${total.toLocaleString('en')} in this list)`}. Titles are derived from each link; the original LeetCode URL is shown under every title.</div>
       <ResetDialog open={reset} onClose={() => setReset(false)} scope={{ title: tab.title, ids: [...ids, tid] }} />
     </div>
   );

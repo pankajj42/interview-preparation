@@ -52,12 +52,15 @@ for ws, tab in zip(wb.worksheets, ct["tabs"]):
     total += len(src_rows)
     if ws.title != tab["title"] or [list(map(str, (int(a), b, c, d))) for a, b, c, d in src_rows] != [list(map(str, m)) for m in mine]: mism += 1
 check("CTCI: all 74 tabs, every row (#, Topic, URL, Difficulty) identical to the workbook", mism == 0 and len(ct["tabs"]) == 74, f"{total} rows, {len({r[2] for t in ct['tabs'] for r in t['rows']})} distinct problems")
+import os
+rows_ok = all(os.path.exists(f"public/ctci-data/{t['slug']}.json") and json.load(open(f"public/ctci-data/{t['slug']}.json", encoding="utf-8")) == t["rows"] for t in ct["tabs"])
+check("CTCI: the on-demand row files hold every row of every tab, identical to the data", rows_ok, "74 files")
 if has_out:
     bad = []
     for tab in ct["tabs"]:
         html = open(f"out/ctci/{tab['slug']}/index.html", encoding="utf-8").read()
-        if html.count('class="anchor-row') != len(tab["rows"]): bad.append(tab["slug"])
-    check("CTCI: every built tab page renders every row of its tab", not bad, "74 pages" if not bad else str(bad[:3]))
+        if html.count('class="anchor-row') != min(100, len(tab["rows"])): bad.append(tab["slug"])
+    check("CTCI: every built tab page carries its first 100 rows (the rest load on demand)", not bad, "74 pages" if not bad else str(bad[:3]))
 
 # ---------------- DP guide ----------------
 raw = open(os.path.join(GUIDES, "ultimate-dp-guide-v2.html"), encoding="utf-8").read()

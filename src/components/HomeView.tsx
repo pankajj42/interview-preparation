@@ -1,5 +1,8 @@
 'use client';
 import { useMemo } from 'react';
+import SearchRounded from '@mui/icons-material/SearchRounded';
+import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
+import { usePref } from '@/lib/prefs';
 import Link from 'next/link';
 import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded';
 import StarRounded from '@mui/icons-material/StarRounded';
@@ -46,22 +49,60 @@ function SectionCard({ s, segments }: { s: NavSection; segments: string[][] }) {
   );
 }
 
+const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+
+function Continue() {
+  const [pos] = usePref('lastPos');
+  if (!pos) return null;
+  return (
+    <Link href={`${pos.path.replace(/\/+$/, '')}/${pos.anchor ? `#${pos.anchor}` : ''}`} className="card focus-ring group mb-4 flex items-center gap-4 p-4 no-underline hover:border-accent sm:p-5">
+      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-white"><PlayArrowRounded /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[12px] font-semibold uppercase tracking-[0.1em] text-muted">Continue where you left off</span>
+        <span className="block truncate text-[16px] font-semibold text-ink">{pos.title || pos.path}</span>
+        <span className="block text-[12.5px] text-muted">Last opened {ago(pos.at)} on this device</span>
+      </span>
+      <ArrowForwardRounded sx={{ fontSize: 20 }} className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-accent" />
+    </Link>
+  );
+}
+
+function Onboarding() {
+  const [done, setDone, loaded] = usePref('onboarded');
+  if (!loaded || done) return null;
+  return (
+    <section className="card mb-4 border-accent p-5 sm:p-6" aria-label="Welcome">
+      <h2 className="mb-2 text-[20px] font-semibold">Welcome to PrepPath</h2>
+      <ul className="m-0 grid list-none gap-2 p-0 text-[14px] text-muted sm:grid-cols-2">
+        <li><b className="text-ink">Four tracks.</b> Striver&apos;s playlists, the Ultimate DP guide, the System Design blueprint and the Crack the Coding Interview sheet.</li>
+        <li><b className="text-ink">Tick, star, remark.</b> Tick what you have done, star what to revisit, and keep your own notes in Markdown.</li>
+        <li><b className="text-ink">Search everything.</b> Press <kbd className="mono rounded border border-line px-1 text-[11px]">Ctrl K</kbd> (or <kbd className="mono rounded border border-line px-1 text-[11px]">⌘ K</kbd>) or <kbd className="mono rounded border border-line px-1 text-[11px]">/</kbd> anywhere.</li>
+        <li><b className="text-ink">Saved on your device.</b> Nothing waits for the network. Sign in with Google to sync across your devices.</li>
+      </ul>
+      <button type="button" onClick={() => setDone(true)} className="focus-ring mt-4 cursor-pointer rounded-full bg-accent px-4 py-1.5 text-[13.5px] font-semibold text-white">Got it</button>
+    </section>
+  );
+}
+
 export default function HomeView({ nav, segments }: { nav: NavSection[]; segments: { striver: string[][]; dp: string[][]; sd: string[][] } }) {
   const all = useAll();
   const doneN = Object.keys(all.done).length, starN = Object.keys(all.star).length, remN = Object.keys(all.remark).length;
   return (
     <div>
-      <section className="mb-8">
-        <div className="mb-3 flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-muted"><span className="h-px w-6 bg-line-strong" />Four tracks, one place</div>
-        <h1 className="text-[40px] font-semibold leading-[1.05] sm:text-[54px]">Interview preparation</h1>
-        <p className="mt-4 max-w-[62ch] text-[16px] text-muted">Striver&apos;s playlists, the Ultimate DP guide, the System Design blueprint and the Crack the Coding Interview sheet. Tick things off, star what to revisit and keep remarks; it all stays in this browser.</p>
-        <div className="mt-5 flex flex-wrap gap-2 text-[13px]">
+      <section className="mb-6">
+        <div className="mb-3 flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-muted"><span className="h-px w-6 bg-line-strong" />PrepPath</div>
+        <h1 className="text-[40px] font-semibold leading-[1.05] sm:text-[54px]">Think. Practice. Master.</h1>
+        <p className="mt-4 max-w-[62ch] text-[16px] text-muted">One workspace for Striver&apos;s playlists, the Ultimate DP guide, the System Design blueprint and the Crack the Coding Interview sheet. Tick things off, star what to revisit and keep your own remarks. Everything is saved on this device and follows you across devices when you sign in.</p>
+        <div className="mt-5 flex flex-wrap items-center gap-2 text-[13px]">
+          <button type="button" onClick={() => window.dispatchEvent(new Event('preppath:search'))} className="card focus-ring inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-muted hover:border-accent"><SearchRounded sx={{ fontSize: 17 }} />Search everything</button>
           <span className="card tnum px-3 py-1.5"><b>{doneN.toLocaleString('en')}</b> done</span>
           <Link href="/revision/" className="card focus-ring inline-flex items-center gap-1 px-3 py-1.5 no-underline hover:border-accent"><StarRounded sx={{ fontSize: 16 }} className="text-star" /><b className="tnum">{starN}</b> to revise</Link>
           <span className="card tnum px-3 py-1.5"><b>{remN}</b> remarks</span>
           <Link href="/settings/" className="card focus-ring inline-flex items-center gap-1.5 px-3 py-1.5 no-underline hover:border-accent"><SyncIcon size={16} /><span className="text-muted"><SyncLabel /></span></Link>
         </div>
       </section>
+      <Onboarding />
+      <Continue />
       <div className="grid gap-4 md:grid-cols-2">
         {nav.map((s) => <SectionCard key={s.id} s={s} segments={s.id === 'ctci' ? CTCI_SEGMENTS : segments[s.id]} />)}
       </div>

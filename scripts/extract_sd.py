@@ -47,6 +47,35 @@ def heading_info(frag):
     if sn: sn.decompose()
     return num, h.get_text(" ", strip=True)
 
+# Height estimate for sections the browser has not drawn yet (content-visibility: auto uses it as a placeholder, so scrolling and
+# anchor links land correctly). Fitted by measuring every real section at desktop width: height ~ a + b*characters + c*diagrams + d*tables + e*code.
+EST = [143.3464, 0.4035, 486.1073, 143.495, 133.7634]
+def est_height(chunk_html):
+    t = BeautifulSoup(chunk_html, "lxml")
+    n = [1, len(t.get_text()), len(t.select("pre.mermaid")), len(t.select("table")), len(t.select("pre:not(.mermaid)"))]
+    return int(max(120, sum(c * v for c, v in zip(EST, n))))
+
+def chunk_sections(html):
+    """Group each heading with the content that follows it into <section class="sd-chunk"> (flat, no nesting), so the browser can skip
+    drawing sections that are far off screen. Only wrapper tags are added; no text changes."""
+    top = [e for e in index(html) if e["parent"] is None]
+    if not top: return html
+    res, cursor, cur = [html[:top[0]["start"]]], top[0]["start"], None
+    def close():
+        if cur is not None:
+            body = "".join(cur)
+            res.append(f'<section class="sd-chunk" style="contain-intrinsic-size:auto {est_height(body)}px">{body}</section>')
+    for k in top:
+        text = html[cursor:k["start"]] + outer(html, k)
+        if k["tag"] in H:
+            close(); cur = []
+        if cur is None: res.append(text)
+        else: cur.append(text)
+        cursor = k["end"]
+    close()
+    res.append(html[cursor:])
+    return "".join(res)
+
 toc_parts, keys_seen, used_dives, n_new = [], [], set(), 0
 for p in parts:
     base = enrich(p["raw"], glossary)                     # highlights + glossary inside the ORIGINAL text only
@@ -81,7 +110,7 @@ for p in parts:
             out.append(outer(full, k))
         cursor = k["end"]
     while stack: close_topic()
-    p["html"] = "".join(out)
+    p["html"] = chunk_sections("".join(out))
     toc_parts.append({"slug": p["slug"], "id": p["id"], "title": p["title"], "topics": topics})
 
 assert len(keys_seen) == len(set(keys_seen)), "duplicate topic keys"

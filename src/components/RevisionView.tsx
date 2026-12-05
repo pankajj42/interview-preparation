@@ -1,20 +1,28 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import type { CatalogItem, SectionId } from '@/lib/types';
 import { useStarMap } from '@/lib/store';
+import { loadIndex, peekIndex } from '@/lib/search';
+import type { SearchItem } from '@/lib/types';
+import { useUrlState } from '@/lib/url-state';
 import { DoneCheck, StarButton } from './controls';
 import { Chip, PageHeader } from './Page';
 
 const TITLES: Record<SectionId, string> = { striver: 'Striver', dp: 'Ultimate DP', sd: 'System Design', ctci: 'Crack the Coding Interview' };
 const MANUAL = (id: string) => id.startsWith('t:dp:pattern:') || id.startsWith('t:sd:');
 
-export default function RevisionView({ items }: { items: CatalogItem[] }) {
+export default function RevisionView() {
   const stars = useStarMap();
-  const [sec, setSec] = useState<'all' | SectionId>('all');
-  const [kind, setKind] = useState<'all' | 'topic' | 'problem'>('all');
+  const [index, setIndex] = useState<SearchItem[] | null>(peekIndex());
+  const [failed, setFailed] = useState(false);
+  const [sec, setSec] = useUrlState<'all' | SectionId>('section', 'all');
+  const [kind, setKind] = useUrlState<'all' | 'topic' | 'problem'>('kind', 'all');
+  const anyStar = Object.keys(stars).length > 0;
+  useEffect(() => { if (anyStar && !index) loadIndex().then(setIndex).catch(() => setFailed(true)); }, [anyStar, index]);
+  const items: CatalogItem[] = useMemo(() => (index ?? []).map((x) => ({ id: x.id, kind: x.k === 'p' ? 'problem' : 'topic', section: x.s, title: x.t, where: x.w, href: x.h })), [index]);
   const starred = useMemo(() => items.filter((i) => stars[i.id]), [items, stars]);
   const shown = starred.filter((i) => (sec === 'all' || i.section === sec) && (kind === 'all' || i.kind === kind));
   const counts = (k: (i: CatalogItem) => boolean) => starred.filter(k).length;
@@ -35,9 +43,10 @@ export default function RevisionView({ items }: { items: CatalogItem[] }) {
           </ToggleButtonGroup>
         </div>
       </PageHeader>
-      {shown.length === 0 && (
+      {anyStar && !index && <div className="card px-6 py-10 text-center text-[14px] text-muted">{failed ? 'Could not load the list of titles. Check your connection and reload.' : 'Loading your starred items…'}</div>}
+      {(index || !anyStar) && shown.length === 0 && (
         <div className="card px-6 py-14 text-center">
-          <div className="mb-1 text-[17px] font-semibold">{starred.length === 0 ? 'Nothing marked for revision yet' : 'Nothing matches these filters'}</div>
+          <div className="mb-1 text-[17px] font-semibold">{!anyStar ? 'Nothing marked for revision yet' : 'Nothing matches these filters'}</div>
           <p className="mx-auto max-w-[46ch] text-[14px] text-muted">{starred.length === 0 ? 'Tap the star next to any topic or problem and it will be collected here.' : 'Try another section or switch back to “All”.'}</p>
         </div>
       )}

@@ -14,13 +14,16 @@
 .sd-scope .sd-added::after { content: 'NEW'; margin-left: 10px; padding: 2px 7px; border-radius: 999px; background: var(--signal-tint); color: var(--signal); font-size: 10.5px; font-weight: 700; letter-spacing: .08em; vertical-align: middle; }
 .sd-scope mark.hl { background: color-mix(in srgb, var(--signal) 26%, transparent); color: inherit; padding: 0 .1em; border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .sd-scope abbr.gl { text-decoration: underline dotted var(--ink-faint); text-underline-offset: 3px; cursor: help; position: relative; outline: none; }
-.sd-scope abbr.gl:hover::after, .sd-scope abbr.gl:focus::after {
-  content: attr(data-def); position: absolute; left: 0; top: calc(100% + 6px); z-index: 30; width: max-content; max-width: min(320px, 78vw);
-  padding: 8px 11px; border-radius: 8px; background: var(--ink); color: var(--paper); font: 400 13px/1.45 var(--font-sans); text-decoration: none;
-  letter-spacing: 0; text-transform: none; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); white-space: normal; text-align: left;
-}
+/* tooltips are drawn by HtmlFragment on <body> (class sd-tip) so containment can never clip them */
+.sd-tip { position: fixed; z-index: 1400; width: max-content; max-width: min(320px, calc(100vw - 16px)); padding: 8px 11px; border-radius: 8px; background: #111B31; color: #f4f6fb; border: 1px solid rgba(255,255,255,.14); font: 400 13px/1.45 var(--font-sans, system-ui); box-shadow: 0 8px 24px rgba(0,0,0,.28); pointer-events: none; }
 /* view toggles */
 .sd-scope.no-gl abbr.gl { text-decoration: none; cursor: inherit; }
-.sd-scope.no-gl abbr.gl::after { display: none !important; }
 .sd-scope.no-hl mark.hl { background: none; padding: 0; }
 .sd-scope.no-extra .sd-extra { display: none; }
+
+/* off-screen sections are skipped until you scroll near them */
+.sd-scope .sd-chunk { content-visibility: auto; contain-intrinsic-size: auto 720px; }
+.sd-scope .content-wrap > .sd-chunk:first-child > h2:first-child { border-top: none; margin-top: 36px; }
+/* a diagram that has not been drawn yet reserves its space without showing source text */
+.sd-scope pre.mermaid:not([data-theme]) { min-height: 200px; color: transparent; }
+@media (prefers-reduced-motion: reduce) { .sd-scope * { scroll-behavior: auto !important; } }

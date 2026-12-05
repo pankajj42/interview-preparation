@@ -30,28 +30,30 @@
 /* ---------- tokens ---------- */
 :root {
   --bg: #f2f4f8; --surface: #ffffff; --surface-2: #edf0f5; --surface-3: #e3e8ef;
-  --ink: #0f1829; --muted: #556177; --faint: #8592a6; --line: #dbe1ea; --line-strong: #c6cfdb;
+  --ink: #111B31; --muted: #556177; --faint: #8592a6; --line: #dbe1ea; --line-strong: #c6cfdb;
   --ok: #1b9a60; --ok-soft: #dcf3e8; --star: #c98a0b; --danger: #c0392b;
-  --accent: #4f46e5; --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent: #635BFF; --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
   --shadow: 0 1px 2px rgba(15, 24, 41, 0.05), 0 10px 30px rgba(15, 24, 41, 0.06);
   --radius: 14px;
   --nav-w: 292px;
+  --bm-1: #9b66ff; --bm-2: #663398; --bm-3: #330065; /* logo tones */
 }
 [data-mui-color-scheme='dark'] {
   --bg: #090d13; --surface: #111722; --surface-2: #171e2b; --surface-3: #202a39;
   --ink: #e8edf5; --muted: #9ba8bb; --faint: #6c7b91; --line: #232d3c; --line-strong: #324057;
   --ok: #4fd08c; --ok-soft: #12301f; --star: #f2c14e; --danger: #ff8b7a;
-  --accent: #8b83ff;
+  --accent: #8F88FF;
+  --bm-1: #C9C3FF; --bm-2: #8F88FF; --bm-3: #635BFF;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 34px rgba(0, 0, 0, 0.38);
 }
 /* one accent hue per section, so colour always says where you are */
 [data-section='striver'] { --accent: #cf5a22; }
-[data-section='dp'] { --accent: #5b52f0; }
+[data-section='dp'] { --accent: #8B5CF6; }
 [data-section='sd'] { --accent: #1f6a9e; }
 [data-section='ctci'] { --accent: #0b8a76; }
 [data-section='revision'] { --accent: #b9770e; }
 [data-mui-color-scheme='dark'] [data-section='striver'] { --accent: #ff8f5e; }
-[data-mui-color-scheme='dark'] [data-section='dp'] { --accent: #948dff; }
+[data-mui-color-scheme='dark'] [data-section='dp'] { --accent: #A78BFA; }
 [data-mui-color-scheme='dark'] [data-section='sd'] { --accent: #6ec1e4; }
 [data-mui-color-scheme='dark'] [data-section='ctci'] { --accent: #3fd1b6; }
 [data-mui-color-scheme='dark'] [data-section='revision'] { --accent: #f4c050; }

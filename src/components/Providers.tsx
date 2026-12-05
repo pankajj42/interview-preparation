@@ -9,8 +9,8 @@ const display = '"Space Grotesk Variable", "Space Grotesk", "IBM Plex Sans", ui-
 const theme = createTheme({
   cssVariables: { colorSchemeSelector: 'data-mui-color-scheme' }, // <html data-mui-color-scheme="light|dark"> ("system" is resolved by MUI)
   colorSchemes: {
-    light: { palette: { primary: { main: '#4f46e5' }, background: { default: '#f2f4f8', paper: '#ffffff' }, text: { primary: '#0f1829', secondary: '#556177' }, divider: '#dbe1ea' } },
-    dark: { palette: { primary: { main: '#8b83ff' }, background: { default: '#090d13', paper: '#111722' }, text: { primary: '#e8edf5', secondary: '#9ba8bb' }, divider: '#232d3c' } },
+    light: { palette: { primary: { main: '#635BFF' }, background: { default: '#f2f4f8', paper: '#ffffff' }, text: { primary: '#111B31', secondary: '#556177' }, divider: '#dbe1ea' } },
+    dark: { palette: { primary: { main: '#8F88FF' }, background: { default: '#090d13', paper: '#111722' }, text: { primary: '#e8edf5', secondary: '#9ba8bb' }, divider: '#232d3c' } },
   },
   shape: { borderRadius: 10 },
   typography: {

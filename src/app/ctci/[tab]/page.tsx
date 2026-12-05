@@ -13,5 +13,5 @@ export default async function Page({ params }: { params: Promise<{ tab: string }
   const { tab: slug } = await params;
   const tab = ctci.tabs.find((t) => t.slug === slug);
   if (!tab) notFound();
-  return <CtciTab tab={{ slug: tab.slug, title: tab.title, group: tab.group }} rows={tab.rows} credit={ctci.credit} creditUrl={ctci.creditUrl} />;
+  return <CtciTab tab={{ slug: tab.slug, title: tab.title, group: tab.group }} first={tab.rows.slice(0, 100)} total={tab.rows.length} credit={ctci.credit} creditUrl={ctci.creditUrl} />;
 }
